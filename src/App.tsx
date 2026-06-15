@@ -1,7 +1,14 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import dayjs from 'dayjs'
-import { fetchUsageOverview, fetchTokenLogs, fetchSyncLogs } from './api'
-import type { UsageOverview, LogEntry, ModelStat, DailyUsageByModel, HourlyUsageByModel, SyncLog } from './types'
+import {
+  fetchUsageOverview,
+  fetchLogs,
+  fetchSyncLogs,
+  fetchStatsByModel,
+  fetchStatsByDay,
+  fetchStatsByHour,
+} from './api'
+import type { UsageOverview, ModelStat, DailyUsageByModel, HourlyUsageByModel, SyncLog, LogEntry } from './types'
 import UsageOverviewCards from './components/UsageOverviewCards'
 import TrendChart from './components/TrendChart'
 import ModelStats from './components/ModelStats'
@@ -18,121 +25,38 @@ const TIME_RANGES: { key: TimeRange; label: string }[] = [
   { key: 'all', label: '全部' },
 ]
 
-function aggregateByModel(logs: LogEntry[]): ModelStat[] {
-  const map = new Map<string, ModelStat>()
-  for (const log of logs) {
-    const existing = map.get(log.model_name)
-    if (existing) {
-      existing.totalTokens += log.prompt_tokens + log.completion_tokens
-      existing.promptTokens += log.prompt_tokens
-      existing.completionTokens += log.completion_tokens
-      existing.quota += log.quota
-      existing.count += 1
-      existing.avgUseTime = ((existing.avgUseTime * (existing.count - 1)) + log.use_time) / existing.count
-    } else {
-      map.set(log.model_name, {
-        model: log.model_name,
-        totalTokens: log.prompt_tokens + log.completion_tokens,
-        promptTokens: log.prompt_tokens,
-        completionTokens: log.completion_tokens,
-        quota: log.quota,
-        count: 1,
-        avgUseTime: log.use_time,
-      })
-    }
-  }
-  return [...map.values()].sort((a, b) => b.quota - a.quota)
-}
+function getTimeRangeParams(timeRange: TimeRange): { startTime?: number; endTime?: number } {
+  if (timeRange === 'all') return {}
 
-function aggregateByDayByModel(logs: LogEntry[]): { data: DailyUsageByModel[]; models: string[] } {
-  const modelQuota = new Map<string, number>()
-  const dateMap = new Map<string, Map<string, number>>()
-
-  for (const log of logs) {
-    const date = dayjs.unix(log.created_at).format('MM-DD')
-    const model = log.model_name
-
-    // 累计每个模型的总 quota
-    modelQuota.set(model, (modelQuota.get(model) || 0) + log.quota)
-
-    if (!dateMap.has(date)) {
-      dateMap.set(date, new Map())
-    }
-    const modelMap = dateMap.get(date)!
-    modelMap.set(model, (modelMap.get(model) || 0) + log.quota)
-  }
-
-  // 按 quota 降序排列模型
-  const models = [...modelQuota.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([model]) => model)
-
-  const data: DailyUsageByModel[] = []
-
-  for (const [date, modelMap] of [...dateMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const item: DailyUsageByModel = { date }
-    for (const model of models) {
-      item[model] = modelMap.get(model) || 0
-    }
-    data.push(item)
-  }
-
-  return { data, models }
-}
-
-function aggregateByHourByModel(logs: LogEntry[], hours: number = 24): { data: HourlyUsageByModel[]; models: string[] } {
   const now = dayjs()
-  const startTime = now.subtract(hours, 'hour')
-  const modelQuota = new Map<string, number>()
-  const hourMap = new Map<string, Map<string, number>>()
-
-  // 初始化所有小时
-  for (let i = 0; i < hours; i++) {
-    const hourTime = startTime.add(i, 'hour')
-    const hour = hourTime.format('MM-DD HH:00')
-    hourMap.set(hour, new Map())
+  switch (timeRange) {
+    case '24h':
+      return { startTime: now.subtract(24, 'hour').unix() }
+    case '48h':
+      return { startTime: now.subtract(48, 'hour').unix() }
+    case '7d':
+      return { startTime: now.subtract(7, 'day').startOf('day').unix() }
+    case '30d':
+      return { startTime: now.subtract(30, 'day').startOf('day').unix() }
+    default:
+      return {}
   }
-
-  // 聚合日志数据
-  for (const log of logs) {
-    const logTime = dayjs.unix(log.created_at)
-    if (logTime.isBefore(startTime)) continue
-    const hour = logTime.format('MM-DD HH:00')
-    const model = log.model_name
-
-    // 累计每个模型的总 quota
-    modelQuota.set(model, (modelQuota.get(model) || 0) + log.quota)
-
-    if (!hourMap.has(hour)) {
-      hourMap.set(hour, new Map())
-    }
-    const modelMap = hourMap.get(hour)!
-    modelMap.set(model, (modelMap.get(model) || 0) + log.quota)
-  }
-
-  // 按 quota 降序排列模型
-  const models = [...modelQuota.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([model]) => model)
-
-  const data: HourlyUsageByModel[] = []
-
-  for (const [hour, modelMap] of [...hourMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const item: HourlyUsageByModel = { hour }
-    for (const model of models) {
-      item[model] = modelMap.get(model) || 0
-    }
-    data.push(item)
-  }
-
-  return { data, models }
 }
 
 export default function App() {
   const [overview, setOverview] = useState<UsageOverview | null>(null)
-  const [allLogs, setAllLogs] = useState<LogEntry[]>([])
+  const [logs, setLogs] = useState<LogEntry[]>([])
+  const [totalLogs, setTotalLogs] = useState(0)
+  const [currentPage, setCurrentPage] = useState(1)
+  const [filterModels, setFilterModels] = useState<string[]>([])
+  const [filterGroups, setFilterGroups] = useState<string[]>([])
+  const [selectedModel, setSelectedModel] = useState('')
+  const [selectedGroup, setSelectedGroup] = useState('')
+  const [selectedStream, setSelectedStream] = useState<'all' | 'stream' | 'non-stream'>('all')
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([])
-  const [syncLogsLoading, setSyncLogsLoading] = useState(false)
+  const [modelStats, setModelStats] = useState<ModelStat[]>([])
+  const [dailyStats, setDailyStats] = useState<{ data: DailyUsageByModel[]; models: string[] }>({ data: [], models: [] })
+  const [hourlyStats, setHourlyStats] = useState<{ data: HourlyUsageByModel[]; models: string[] }>({ data: [], models: [] })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
@@ -147,78 +71,77 @@ export default function App() {
     setLoading(true)
     setError('')
     try {
-      const [usageRes, logRes, syncLogsRes] = await Promise.all([
+      const params = getTimeRangeParams(timeRange)
+
+      const [usageRes, logsRes, syncLogsRes, modelStatsRes, dailyStatsRes, hourlyStatsRes] = await Promise.all([
         fetchUsageOverview(),
-        fetchTokenLogs(),
+        fetchLogs({
+          page: currentPage,
+          pageSize: 20,
+          ...params,
+          model: selectedModel || undefined,
+          group: selectedGroup || undefined,
+          stream: selectedStream === 'all' ? undefined : selectedStream,
+        }),
         fetchSyncLogs(),
+        fetchStatsByModel(params),
+        fetchStatsByDay(params),
+        fetchStatsByHour(params),
       ])
+
       if (!usageRes.code) {
         setError(usageRes.message || '获取概览数据失败')
         return
       }
-      if (!logRes.success) {
-        setError(logRes.message || '获取日志数据失败')
-        return
-      }
+
       setOverview(usageRes.data)
-      setAllLogs(logRes.data)
+      setLogs(logsRes.data)
+      setTotalLogs(logsRes.pagination.total)
+      setFilterModels(logsRes.filters.models)
+      setFilterGroups(logsRes.filters.groups)
       if (syncLogsRes.success) {
         setSyncLogs(syncLogsRes.data)
+      }
+      if (modelStatsRes.success) {
+        setModelStats(modelStatsRes.data)
+      }
+      if (dailyStatsRes.success) {
+        setDailyStats({ data: dailyStatsRes.data, models: dailyStatsRes.models })
+      }
+      if (hourlyStatsRes.success) {
+        setHourlyStats({ data: hourlyStatsRes.data, models: hourlyStatsRes.models })
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '请求失败')
     } finally {
       setLoading(false)
-      setSyncLogsLoading(false)
     }
-  }, [])
+  }, [timeRange, currentPage, selectedModel, selectedGroup, selectedStream])
 
   useEffect(() => {
     loadData()
-
-    // 每 10 分钟自动刷新一次
-    const interval = setInterval(loadData, 10 * 60 * 1000)
-    return () => clearInterval(interval)
   }, [loadData])
 
   useEffect(() => {
     localStorage.setItem('timeRange', timeRange)
+    setCurrentPage(1) // Reset page when time range changes
   }, [timeRange])
 
-  const filteredLogs = useMemo(() => {
-    if (timeRange === 'all') return allLogs
-    const now = dayjs()
-    let start: dayjs.Dayjs
-    switch (timeRange) {
-      case '24h':
-        start = now.subtract(24, 'hour')
-        break
-      case '48h':
-        start = now.subtract(48, 'hour')
-        break
-      case '7d':
-        start = now.subtract(7, 'day').startOf('day')
-        break
-      case '30d':
-        start = now.subtract(30, 'day').startOf('day')
-        break
-      default:
-        return allLogs
-    }
-    const startUnix = start.unix()
-    return allLogs.filter(log => log.created_at >= startUnix)
-  }, [allLogs, timeRange])
+  // Reset page when filters change
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [selectedModel, selectedGroup, selectedStream])
 
-  const dailyUsageByModel = useMemo(() => aggregateByDayByModel(filteredLogs), [filteredLogs])
-  const hourlyUsageByModel = useMemo(() => {
-    const hours = timeRange === '24h' ? 24 : timeRange === '48h' ? 48 : 24
-    return aggregateByHourByModel(filteredLogs, hours)
-  }, [filteredLogs, timeRange])
-  const modelStats = useMemo(() => aggregateByModel(filteredLogs), [filteredLogs])
   const isHourly = timeRange === '24h' || timeRange === '48h'
+  const trendData = isHourly ? hourlyStats.data : dailyStats.data
+  const trendModels = isHourly ? hourlyStats.models : dailyStats.models
 
   const handleRefresh = () => {
     loadData()
+  }
+
+  const handlePageChange = (page: number) => {
+    setCurrentPage(page)
   }
 
   return (
@@ -267,19 +190,34 @@ export default function App() {
 
         <div className="space-y-6">
           <TrendChart
-            data={isHourly ? hourlyUsageByModel.data : dailyUsageByModel.data}
-            models={isHourly ? hourlyUsageByModel.models : dailyUsageByModel.models}
+            data={trendData}
+            models={trendModels}
             isHourly={isHourly}
             loading={loading}
           />
           <ModelStats data={modelStats} loading={loading} />
         </div>
 
-        <LogTable data={filteredLogs} loading={loading} />
+        <LogTable
+          data={logs}
+          loading={loading}
+          currentPage={currentPage}
+          totalPages={Math.ceil(totalLogs / 20)}
+          onPageChange={handlePageChange}
+          models={filterModels}
+          groups={filterGroups}
+          selectedModel={selectedModel}
+          selectedGroup={selectedGroup}
+          selectedStream={selectedStream}
+          onModelChange={setSelectedModel}
+          onGroupChange={setSelectedGroup}
+          onStreamChange={setSelectedStream}
+          total={totalLogs}
+        />
 
         <footer className="text-center text-xs text-gray-400 py-4 flex items-center justify-center gap-4">
-          <span>数据来自本地数据库 · 日志共 {allLogs.length} 条 · 当前筛选 {filteredLogs.length} 条</span>
-          <SyncLogModal logs={syncLogs} loading={syncLogsLoading} />
+          <span>数据来自本地数据库 · 日志共 {totalLogs} 条</span>
+          <SyncLogModal logs={syncLogs} loading={false} />
         </footer>
       </main>
     </div>

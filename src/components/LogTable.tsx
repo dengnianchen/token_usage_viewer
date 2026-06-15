@@ -1,13 +1,23 @@
-import { useState, useMemo } from 'react'
 import dayjs from 'dayjs'
 import type { LogEntry } from '../types'
 
 interface Props {
   data: LogEntry[]
   loading: boolean
+  currentPage: number
+  totalPages: number
+  onPageChange: (page: number) => void
+  models: string[]
+  groups: string[]
+  selectedModel: string
+  selectedGroup: string
+  selectedStream: 'all' | 'stream' | 'non-stream'
+  onModelChange: (model: string) => void
+  onGroupChange: (group: string) => void
+  onStreamChange: (stream: 'all' | 'stream' | 'non-stream') => void
+  total: number
 }
 
-const PAGE_SIZE = 20
 const QUOTA_PER_DOLLAR = 500_000
 
 function formatNumber(n: number): string {
@@ -30,57 +40,46 @@ function getCacheTokens(other: string): number {
   }
 }
 
-export default function LogTable({ data, loading }: Props) {
-  const [page, setPage] = useState(0)
-  const [modelFilter, setModelFilter] = useState('')
-  const [groupFilter, setGroupFilter] = useState('')
-  const [streamFilter, setStreamFilter] = useState<'all' | 'stream' | 'non-stream'>('all')
-
-  const models = useMemo(() => [...new Set(data.map(d => d.model_name))].sort(), [data])
-  const groups = useMemo(() => [...new Set(data.map(d => d.group))].sort(), [data])
-
-  const filtered = useMemo(() => {
-    return data.filter(d => {
-      if (modelFilter && d.model_name !== modelFilter) return false
-      if (groupFilter && d.group !== groupFilter) return false
-      if (streamFilter === 'stream' && !d.is_stream) return false
-      if (streamFilter === 'non-stream' && d.is_stream) return false
-      return true
-    })
-  }, [data, modelFilter, groupFilter, streamFilter])
-
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
-  const pageData = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
-
-  const handleFilterChange = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setter(e.target.value)
-    setPage(0)
-  }
-
+export default function LogTable({
+  data,
+  loading,
+  currentPage,
+  totalPages,
+  onPageChange,
+  models,
+  groups,
+  selectedModel,
+  selectedGroup,
+  selectedStream,
+  onModelChange,
+  onGroupChange,
+  onStreamChange,
+  total,
+}: Props) {
   return (
     <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h3 className="text-base font-semibold text-gray-800">请求日志</h3>
         <div className="flex flex-wrap gap-2 text-sm">
           <select
-            value={modelFilter}
-            onChange={handleFilterChange(setModelFilter)}
+            value={selectedModel}
+            onChange={(e) => onModelChange(e.target.value)}
             className="border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300"
           >
             <option value="">全部模型</option>
             {models.map(m => <option key={m} value={m}>{m}</option>)}
           </select>
           <select
-            value={groupFilter}
-            onChange={handleFilterChange(setGroupFilter)}
+            value={selectedGroup}
+            onChange={(e) => onGroupChange(e.target.value)}
             className="border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300"
           >
             <option value="">全部分组</option>
             {groups.map(g => <option key={g} value={g}>{g}</option>)}
           </select>
           <select
-            value={streamFilter}
-            onChange={(e) => { setStreamFilter(e.target.value as 'all' | 'stream' | 'non-stream'); setPage(0) }}
+            value={selectedStream}
+            onChange={(e) => onStreamChange(e.target.value as 'all' | 'stream' | 'non-stream')}
             className="border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300"
           >
             <option value="all">全部类型</option>
@@ -88,7 +87,7 @@ export default function LogTable({ data, loading }: Props) {
             <option value="non-stream">非流式</option>
           </select>
           <span className="text-gray-400 self-center ml-2">
-            共 {filtered.length} 条
+            共 {total} 条
           </span>
         </div>
       </div>
@@ -118,7 +117,7 @@ export default function LogTable({ data, loading }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {pageData.map(row => (
+                {data.map(row => (
                   <tr key={row.request_id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
                     <td className="py-2.5 px-3 text-gray-600 whitespace-nowrap">
                       {dayjs.unix(row.created_at).format('MM-DD HH:mm:ss')}
@@ -149,18 +148,18 @@ export default function LogTable({ data, loading }: Props) {
           {totalPages > 1 && (
             <div className="flex items-center justify-between mt-4 pt-3 border-t border-gray-100">
               <button
-                onClick={() => setPage(p => Math.max(0, p - 1))}
-                disabled={page === 0}
+                onClick={() => onPageChange(currentPage - 1)}
+                disabled={currentPage <= 1}
                 className="px-3 py-1.5 text-sm rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 上一页
               </button>
               <span className="text-sm text-gray-500">
-                {page + 1} / {totalPages}
+                {currentPage} / {totalPages}
               </span>
               <button
-                onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                disabled={page >= totalPages - 1}
+                onClick={() => onPageChange(currentPage + 1)}
+                disabled={currentPage >= totalPages}
                 className="px-3 py-1.5 text-sm rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 下一页

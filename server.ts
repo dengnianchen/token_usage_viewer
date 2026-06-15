@@ -206,7 +206,7 @@ app.get('/api/usage/token/', (_req, res) => {
   }
 })
 
-// Get all logs from local database
+// Get all logs from local database (deprecated - use paginated endpoint)
 app.get('/api/log/token', (_req, res) => {
   const logs = db.prepare('SELECT * FROM token_logs ORDER BY created_at DESC').all() as any[]
   res.json({
@@ -214,6 +214,210 @@ app.get('/api/log/token', (_req, res) => {
     message: '',
     success: true,
   })
+})
+
+// Paginated logs endpoint
+app.get('/api/logs', (_req, res) => {
+  const page = Math.max(1, Number(_req.query.page) || 1)
+  const pageSize = Math.min(100, Math.max(1, Number(_req.query.pageSize) || 20))
+  const offset = (page - 1) * pageSize
+
+  // Build WHERE clause
+  const conditions: string[] = []
+
+  // Time range filter
+  const startTime = _req.query.startTime ? Number(_req.query.startTime) : 0
+  const endTime = _req.query.endTime ? Number(_req.query.endTime) : Number.MAX_SAFE_INTEGER
+  if (startTime > 0) conditions.push(`created_at >= ${startTime}`)
+  if (endTime < Number.MAX_SAFE_INTEGER) conditions.push(`created_at <= ${endTime}`)
+
+  // Model filter
+  const model = _req.query.model as string
+  if (model) conditions.push(`model_name = '${model.replace(/'/g, "''")}'`)
+
+  // Group filter
+  const group = _req.query.group as string
+  if (group) conditions.push(`"group" = '${group.replace(/'/g, "''")}'`)
+
+  // Stream filter
+  const stream = _req.query.stream as string
+  if (stream === 'stream') conditions.push('is_stream = 1')
+  if (stream === 'non-stream') conditions.push('is_stream = 0')
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+
+  const total = (db.prepare(`SELECT COUNT(*) as count FROM token_logs ${whereClause}`).get() as any).count
+  const logs = db.prepare(`SELECT * FROM token_logs ${whereClause} ORDER BY created_at DESC LIMIT ${pageSize} OFFSET ${offset}`).all() as any[]
+
+  // Get distinct models and groups for filter options
+  const models = db.prepare(`SELECT DISTINCT model_name FROM token_logs ORDER BY model_name`).all() as any[]
+  const groups = db.prepare(`SELECT DISTINCT "group" FROM token_logs WHERE "group" != '' ORDER BY "group"`).all() as any[]
+
+  res.json({
+    data: logs.map(log => ({ ...log, is_stream: !!log.is_stream })),
+    pagination: {
+      page,
+      pageSize,
+      total,
+      totalPages: Math.ceil(total / pageSize),
+    },
+    filters: {
+      models: models.map(m => m.model_name),
+      groups: groups.map(g => g.group),
+    },
+    success: true,
+  })
+})
+
+// Stats: aggregate by model
+app.get('/api/stats/by-model', (_req, res) => {
+  const startTime = _req.query.startTime ? Number(_req.query.startTime) : 0
+  const endTime = _req.query.endTime ? Number(_req.query.endTime) : Number.MAX_SAFE_INTEGER
+
+  const whereClause = startTime > 0 || endTime < Number.MAX_SAFE_INTEGER
+    ? `WHERE created_at >= ${startTime} AND created_at <= ${endTime}`
+    : ''
+
+  const sql = `
+    SELECT
+      model_name as model,
+      SUM(prompt_tokens) as promptTokens,
+      SUM(completion_tokens) as completionTokens,
+      SUM(prompt_tokens + completion_tokens) as totalTokens,
+      SUM(quota) as quota,
+      COUNT(*) as count,
+      AVG(use_time) as avgUseTime
+    FROM token_logs
+    ${whereClause}
+    GROUP BY model_name
+    ORDER BY quota DESC
+  `
+
+  const stats = db.prepare(sql).all()
+  res.json({ data: stats, success: true })
+})
+
+// Stats: aggregate by day
+app.get('/api/stats/by-day', (_req, res) => {
+  const startTime = _req.query.startTime ? Number(_req.query.startTime) : 0
+  const endTime = _req.query.endTime ? Number(_req.query.endTime) : Number.MAX_SAFE_INTEGER
+
+  const whereClause = startTime > 0 || endTime < Number.MAX_SAFE_INTEGER
+    ? `WHERE created_at >= ${startTime} AND created_at <= ${endTime}`
+    : ''
+
+  // First get model order by total quota
+  const modelOrderSql = `
+    SELECT model_name, SUM(quota) as total_quota
+    FROM token_logs
+    ${whereClause}
+    GROUP BY model_name
+    ORDER BY total_quota DESC
+  `
+  const modelOrder = db.prepare(modelOrderSql).all() as any[]
+  const models = modelOrder.map(m => m.model_name)
+
+  // Then get daily data per model
+  const dailySql = `
+    SELECT
+      strftime('%m-%d', datetime(created_at, 'unixepoch', '+8 hours')) as date,
+      model_name as model,
+      SUM(quota) as quota
+    FROM token_logs
+    ${whereClause}
+    GROUP BY date, model
+    ORDER BY date ASC
+  `
+  const dailyData = db.prepare(dailySql).all() as any[]
+
+  // Transform to the format expected by frontend
+  const dateMap = new Map<string, Record<string, number>>()
+  for (const row of dailyData) {
+    if (!dateMap.has(row.date)) {
+      dateMap.set(row.date, { date: row.date } as any)
+    }
+    const item = dateMap.get(row.date)!
+    item[row.model] = row.quota
+  }
+
+  // Fill missing models with 0
+  const result = [...dateMap.values()].map(item => {
+    for (const model of models) {
+      if (item[model] === undefined) {
+        item[model] = 0
+      }
+    }
+    return item
+  })
+
+  res.json({ data: result, models, success: true })
+})
+
+// Stats: aggregate by hour
+app.get('/api/stats/by-hour', (_req, res) => {
+  const hours = Math.min(168, Math.max(1, Number(_req.query.hours) || 24))
+  const now = Math.floor(Date.now() / 1000)
+  const startTime = now - hours * 3600
+
+  const whereClause = `WHERE created_at >= ${startTime}`
+
+  // First get model order by total quota
+  const modelOrderSql = `
+    SELECT model_name, SUM(quota) as total_quota
+    FROM token_logs
+    ${whereClause}
+    GROUP BY model_name
+    ORDER BY total_quota DESC
+  `
+  const modelOrder = db.prepare(modelOrderSql).all() as any[]
+  const models = modelOrder.map(m => m.model_name)
+
+  // Then get hourly data per model
+  const hourlySql = `
+    SELECT
+      strftime('%m-%d %H:00', datetime(created_at, 'unixepoch', '+8 hours')) as hour,
+      model_name as model,
+      SUM(quota) as quota
+    FROM token_logs
+    ${whereClause}
+    GROUP BY hour, model
+    ORDER BY hour ASC
+  `
+  const hourlyData = db.prepare(hourlySql).all() as any[]
+
+  // Generate all hours in range (UTC+8)
+  const allHours: string[] = []
+  for (let i = hours - 1; i >= 0; i--) {
+    const ts = now - i * 3600
+    const date = new Date((ts + 8 * 3600) * 1000)
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(date.getUTCDate()).padStart(2, '0')
+    const hour = String(date.getUTCHours()).padStart(2, '0')
+    allHours.push(`${month}-${day} ${hour}:00`)
+  }
+
+  // Transform to the format expected by frontend
+  const hourMap = new Map<string, Record<string, number>>()
+  for (const row of hourlyData) {
+    if (!hourMap.has(row.hour)) {
+      hourMap.set(row.hour, { hour: row.hour } as any)
+    }
+    const item = hourMap.get(row.hour)!
+    item[row.model] = row.quota
+  }
+
+  // Build result with all hours, fill missing with 0
+  const result = allHours.map(hour => {
+    const item = hourMap.get(hour) || { hour }
+    for (const model of models) {
+      if (item[model] === undefined) {
+        item[model] = 0
+      }
+    }
+    return item
+  })
+
+  res.json({ data: result, models, success: true })
 })
 
 // Sync status endpoint
