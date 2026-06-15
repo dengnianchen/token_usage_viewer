@@ -97,12 +97,7 @@ const costData = data.map(item => ({
 
 ```typescript
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts'
-
-const COLORS = [
-  '#6366f1', '#8b5cf6', '#a78bfa', '#c4b5fd',
-  '#3b82f6', '#60a5fa', '#93c5fd', '#bfdbfe',
-  '#10b981', '#34d399', '#6ee7b7', '#a7f3d0',
-]
+import { MODEL_COLORS } from '../constants'  // 共享颜色常量
 
 // 数据结构：每个时间点包含多个模型的数值
 // [{ date: '06-10', 'model-a': 100, 'model-b': 200 }, ...]
@@ -119,39 +114,48 @@ const COLORS = [
   {models.map((model, index) => (
     <Area
       key={model}
-      type="monotone"
+      type="linear"           // linear = 折线，monotone = 曲线
       dataKey={model}
-      stackId="1"           // 关键：相同的 stackId 实现堆叠
-      stroke={COLORS[index % COLORS.length]}
-      fill={COLORS[index % COLORS.length]}
-      fillOpacity={0.6}     // 半透明填充，堆叠时可见下层
+      stackId="1"             // 关键：相同的 stackId 实现堆叠
+      stroke={MODEL_COLORS[index % MODEL_COLORS.length]}
+      fill={MODEL_COLORS[index % MODEL_COLORS.length]}
+      fillOpacity={0.6}       // 半透明填充，堆叠时可见下层
       isAnimationActive={false}
     />
   ))}
 </AreaChart>
 ```
 
-**数据聚合模式：**
+**曲线 vs 折线：**
+- `type="monotone"` - 平滑曲线，适合展示趋势
+- `type="linear"` - 直线连接，更精确反映数据变化点
+
+**数据聚合模式（按 quota 降序排序模型）：**
 
 ```typescript
-// 按时间 + 模型二维聚合
+// 按时间 + 模型二维聚合，模型按 quota 降序排列
 function aggregateByTimeByModel(logs: LogEntry[]) {
-  const modelSet = new Set<string>()
+  const modelQuota = new Map<string, number>()  // 累计每个模型的总 quota
   const timeMap = new Map<string, Map<string, number>>()
 
   for (const log of logs) {
     const timeKey = formatDate(log.created_at)  // 如 'MM-DD' 或 'MM-DD HH:00'
     const model = log.model_name
-    modelSet.add(model)
+
+    // 累计每个模型的总 quota（用于排序）
+    modelQuota.set(model, (modelQuota.get(model) || 0) + log.quota)
 
     if (!timeMap.has(timeKey)) timeMap.set(timeKey, new Map())
     const modelMap = timeMap.get(timeKey)!
     modelMap.set(model, (modelMap.get(model) || 0) + log.quota)
   }
 
-  const models = [...modelSet].sort()
-  const data = []
+  // 按 quota 降序排列模型（确保颜色映射一致）
+  const models = [...modelQuota.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([model]) => model)
 
+  const data = []
   for (const [timeKey, modelMap] of [...timeMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const item: Record<string, string | number> = { date: timeKey }
     for (const model of models) {
@@ -164,11 +168,12 @@ function aggregateByTimeByModel(logs: LogEntry[]) {
 }
 ```
 
-**Why:** 
+**Why:**
 - `stackId="1"` 是关键属性，相同 stackId 的 Area 会堆叠在一起
 - `fillOpacity={0.6}` 让堆叠的各层都可见
+- `type="linear"` 使用直线连接数据点，`type="monotone"` 使用平滑曲线
 - 数据聚合使用 `Map<string, Map<string, number>>` 二维结构，外层按时间，内层按模型
-- 模型列表从数据中动态提取并排序，确保颜色映射稳定
+- **模型按 quota 降序排列**，确保用量最大的模型始终获得第一个颜色，与分布图保持一致
 
 **How to apply:** 当需要展示"总量趋势 + 各部分占比"时，使用堆叠面积图替代单条曲线。适用于按模型、类别、渠道等维度拆分的时间序列数据。
 
@@ -200,43 +205,80 @@ function aggregateByTimeByModel(logs: LogEntry[]) {
 
 ### 7. 多图表颜色同步
 
-当饼图和柱状图展示同一组数据时，使用相同的颜色数组和索引映射确保颜色一致：
+当多个图表（趋势图、饼图、柱状图）展示同一组模型数据时，需要确保颜色一致：
+
+**步骤 1：创建共享颜色常量文件**
 
 ```typescript
-const COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#06b6d4', ...]
-
-// 饼图数据
-const pieData = data.map(d => ({
-  name: d.model,
-  value: d.totalTokens,
-}))
-
-// 柱状图数据 - 预先计算颜色
-const barData = data.map((d, i) => ({
-  name: d.model.length > 12 ? d.model.slice(0, 10) + '…' : d.model,
-  fullName: d.model,
-  avgTime: d.avgUseTime,
-  color: COLORS[i % COLORS.length],  // 与饼图相同的颜色映射
-}))
-
-// 饼图
-<Pie data={pieData}>
-  {pieData.map((_, index) => (
-    <Cell key={index} fill={COLORS[index % COLORS.length]} />
-  ))}
-</Pie>
-
-// 柱状图 - 使用预计算的颜色
-<Bar dataKey="avgTime">
-  {barData.map((entry, index) => (
-    <Cell key={index} fill={entry.color} />
-  ))}
-</Bar>
+// src/constants.ts
+export const MODEL_COLORS = [
+  '#6366f1', // indigo
+  '#f59e0b', // amber
+  '#10b981', // emerald
+  '#ef4444', // red
+  '#8b5cf6', // violet
+  '#06b6d4', // cyan
+  '#f97316', // orange
+  '#ec4899', // pink
+  '#14b8a6', // teal
+  '#a855f7', // purple
+]
 ```
 
-**Why:** 通过相同的数据顺序和索引取模运算，确保同一模型在两个图表中显示相同颜色，增强视觉关联性。
+**步骤 2：所有图表组件导入同一颜色数组**
 
-**How to apply:** 当需要在同一页面展示多个图表且数据来自同一源时，使用统一的颜色数组和索引映射规则。
+```typescript
+// TrendChart.tsx
+import { MODEL_COLORS } from '../constants'
+
+// ModelStats.tsx
+import { MODEL_COLORS } from '../constants'
+```
+
+**步骤 3：确保模型排序一致（按 quota 降序）**
+
+```typescript
+// 在聚合函数中，按 quota 降序排列模型
+const models = [...modelQuota.entries()]
+  .sort((a, b) => b[1] - a[1])  // 降序：用量最大的排前面
+  .map(([model]) => model)
+
+// 这样用量最大的模型始终获得 MODEL_COLORS[0]
+```
+
+**步骤 4：在图表中使用统一的颜色映射**
+
+```typescript
+// 趋势图 - 按 models 数组顺序
+{models.map((model, index) => (
+  <Area
+    key={model}
+    stroke={MODEL_COLORS[index % MODEL_COLORS.length]}
+    fill={MODEL_COLORS[index % MODEL_COLORS.length]}
+  />
+))}
+
+// 饼图 - 数据已按 quota 降序排列
+{pieData.map((_, index) => (
+  <Cell key={index} fill={MODEL_COLORS[index % MODEL_COLORS.length]} />
+))}
+
+// 柱状图 - 数据已按 quota 降序排列
+{barData.map((entry, index) => (
+  <Cell key={index} fill={MODEL_COLORS[index % MODEL_COLORS.length]} />
+))}
+```
+
+**Why:**
+- 共享常量文件避免颜色定义分散在多个组件中
+- 按 quota 降序排序确保同一模型在所有图表中获得相同的颜色索引
+- 用量最大的模型始终使用第一个颜色（如 indigo），视觉上更突出
+
+**How to apply:** 当需要在同一页面展示多个图表且数据来自同一源时：
+1. 创建 `constants.ts` 定义 `MODEL_COLORS`
+2. 所有图表组件导入同一颜色数组
+3. 数据聚合时按 quota 降序排列模型
+4. 使用 `index % MODEL_COLORS.length` 映射颜色
 
 ## 完整示例
 
