@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Token Usage Viewer</title>
+    <style>
+      /* 加快动画速度 */
+      .animate-pulse-fast {
+        animation: pulse 0.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+      }
+      .animate-spin-fast {
+        animation: spin 0.5s linear infinite;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: .5; }
+      }
+      @keyframes spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      /* 加快所有过渡动画 */
+      * {
+        transition-duration: 150ms !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

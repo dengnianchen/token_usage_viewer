@@ -1,0 +1,29 @@
+# 环境变量（包含敏感信息）
+.env
+
+# 依赖
+node_modules/
+
+# 构建输出
+dist/
+
+# 数据库文件
+*.db
+*.db-shm
+*.db-wal
+
+# 数据文件
+data_*.json
+
+# 日志
+sync.log
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
