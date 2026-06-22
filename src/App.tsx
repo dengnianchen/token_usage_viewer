@@ -122,6 +122,30 @@ export default function App() {
     loadData()
   }, [loadData])
 
+  // Auto-refresh at :10 past every 10 minutes (e.g. 10:00:10, 10:10:10, 10:20:10...)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+
+    function scheduleNext() {
+      const now = dayjs()
+      const currentMinute = now.minute()
+      // Round up to next 10-min boundary: 0→0, 1-10→10, 11-20→20, ...
+      const nextTenMin = currentMinute === 0 ? 0 : Math.ceil(currentMinute / 10) * 10
+      let next = now.minute(nextTenMin).second(10).millisecond(0)
+      if (!next.isAfter(now)) {
+        next = next.add(10, 'minute')
+      }
+      const delay = next.diff(now)
+      timer = setTimeout(() => {
+        loadData()
+        scheduleNext()
+      }, delay)
+    }
+
+    scheduleNext()
+    return () => clearTimeout(timer)
+  }, [loadData])
+
   useEffect(() => {
     localStorage.setItem('timeRange', timeRange)
     setCurrentPage(1) // Reset page when time range changes
@@ -217,7 +241,7 @@ export default function App() {
 
         <footer className="text-center text-xs text-gray-400 py-4 flex items-center justify-center gap-4">
           <span>数据来自本地数据库 · 日志共 {totalLogs} 条</span>
-          <SyncLogModal logs={syncLogs} loading={false} />
+          <SyncLogModal logs={syncLogs} loading={false} onSyncComplete={handleRefresh} />
         </footer>
       </main>
     </div>

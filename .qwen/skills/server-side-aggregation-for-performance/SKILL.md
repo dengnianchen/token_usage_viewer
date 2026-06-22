@@ -74,7 +74,28 @@ app.get('/api/stats/by-day', (_req, res) => {
   `
   const dailyData = db.prepare(dailySql).all()
 
-  // 3. 转换为前端需要的格式（每行一个日期，每列一个模型）
+  // 3. 生成完整日期序列（UTC+8）
+  const allDates: string[] = []
+  let startTs = startTime
+  if (startTs <= 0) {
+    // "all" 时间范围时，从数据库获取最早日期
+    const earliest = db.prepare(`SELECT MIN(created_at) as min_ts FROM token_logs`).get() as any
+    startTs = earliest?.min_ts || Math.floor(Date.now() / 1000)
+  }
+  const startDate = new Date((startTs + 8 * 3600) * 1000)
+  startDate.setUTCHours(0, 0, 0, 0)
+  const endDate = new Date((endTime + 8 * 3600) * 1000)
+  endDate.setUTCHours(23, 59, 59, 999)
+
+  const current = new Date(startDate)
+  while (current <= endDate) {
+    const month = String(current.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(current.getUTCDate()).padStart(2, '0')
+    allDates.push(`${month}-${day}`)
+    current.setUTCDate(current.getUTCDate() + 1)
+  }
+
+  // 4. 转换为前端需要的格式（每行一个日期，每列一个模型）
   const dateMap = new Map<string, Record<string, number>>()
   for (const row of dailyData) {
     if (!dateMap.has(row.date)) {
@@ -83,8 +104,9 @@ app.get('/api/stats/by-day', (_req, res) => {
     dateMap.get(row.date)![row.model] = row.quota
   }
 
-  // 4. 填充缺失模型为 0（确保堆叠图表数据完整）
-  const result = [...dateMap.values()].map(item => {
+  // 5. 基于完整日期序列构建结果，填充缺失日期和模型为 0
+  const result = allDates.map(date => {
+    const item = dateMap.get(date) || { date }
     for (const model of models) {
       if (item[model] === undefined) item[model] = 0
     }
@@ -98,6 +120,8 @@ app.get('/api/stats/by-day', (_req, res) => {
 **关键点：**
 - 使用 `strftime` + `datetime` 进行时区转换（`+8 hours`）
 - 返回 `models` 数组确保前端按正确顺序渲染
+- **必须生成完整时间序列**：按日聚合时生成所有日期，按小时聚合时生成所有小时，确保图表 X 轴连续，用量为 0 的时间段也能正确显示
+- 对于 "all" 时间范围（无 startTime），从数据库查询最早记录时间作为起始点
 - 填充缺失值为 0，避免堆叠图表出现断层
 
 ### 3. 分页 API 替代全量获取

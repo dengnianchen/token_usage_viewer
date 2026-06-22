@@ -3,7 +3,6 @@ import express from 'express'
 import Database from 'better-sqlite3'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
-import { existsSync } from 'fs'
 import { execSync } from 'child_process'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -300,9 +299,9 @@ app.get('/api/stats/by-model', (_req, res) => {
 // Stats: aggregate by day
 app.get('/api/stats/by-day', (_req, res) => {
   const startTime = _req.query.startTime ? Number(_req.query.startTime) : 0
-  const endTime = _req.query.endTime ? Number(_req.query.endTime) : Number.MAX_SAFE_INTEGER
+  const endTime = _req.query.endTime ? Number(_req.query.endTime) : Math.floor(Date.now() / 1000)
 
-  const whereClause = startTime > 0 || endTime < Number.MAX_SAFE_INTEGER
+  const whereClause = startTime > 0
     ? `WHERE created_at >= ${startTime} AND created_at <= ${endTime}`
     : ''
 
@@ -330,6 +329,27 @@ app.get('/api/stats/by-day', (_req, res) => {
   `
   const dailyData = db.prepare(dailySql).all() as any[]
 
+  // Generate all dates in range (UTC+8)
+  const allDates: string[] = []
+  let startTs = startTime
+  if (startTs <= 0) {
+    // Get earliest date from data
+    const earliest = db.prepare(`SELECT MIN(created_at) as min_ts FROM token_logs`).get() as any
+    startTs = earliest?.min_ts || Math.floor(Date.now() / 1000)
+  }
+  const startDate = new Date((startTs + 8 * 3600) * 1000)
+  startDate.setUTCHours(0, 0, 0, 0)
+  const endDate = new Date((endTime + 8 * 3600) * 1000)
+  endDate.setUTCHours(23, 59, 59, 999)
+
+  const current = new Date(startDate)
+  while (current <= endDate) {
+    const month = String(current.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(current.getUTCDate()).padStart(2, '0')
+    allDates.push(`${month}-${day}`)
+    current.setUTCDate(current.getUTCDate() + 1)
+  }
+
   // Transform to the format expected by frontend
   const dateMap = new Map<string, Record<string, number>>()
   for (const row of dailyData) {
@@ -340,8 +360,9 @@ app.get('/api/stats/by-day', (_req, res) => {
     item[row.model] = row.quota
   }
 
-  // Fill missing models with 0
-  const result = [...dateMap.values()].map(item => {
+  // Build result with all dates, fill missing with 0
+  const result = allDates.map(date => {
+    const item = dateMap.get(date) || { date }
     for (const model of models) {
       if (item[model] === undefined) {
         item[model] = 0
@@ -498,15 +519,6 @@ app.post('/api/sync/cron/toggle', (_req, res) => {
     res.status(500).json({ success: false, message: e instanceof Error ? e.message : String(e) })
   }
 })
-
-// Serve static files in production
-const distPath = join(__dirname, 'dist')
-if (existsSync(distPath)) {
-  app.use(express.static(distPath))
-  app.get('/{*splat}', (_req, res) => {
-    res.sendFile(join(distPath, 'index.html'))
-  })
-}
 
 // --- Start ---
 app.listen(PORT, () => {

@@ -41,18 +41,28 @@ export default function ModelStats({ data, loading }: Props) {
     )
   }
 
-  const pieData = data.map(d => ({
-    name: d.model,
-    value: d.quota,
-    cost: d.quota / QUOTA_PER_DOLLAR,
-  }))
+  const totalQuota = data.reduce((s, d) => s + d.quota, 0)
+  const threshold = totalQuota * 0.02
+  const mainItems = data.filter(d => d.quota >= threshold)
+  const otherItems = data.filter(d => d.quota < threshold)
+  const otherQuota = otherItems.reduce((s, d) => s + d.quota, 0)
 
-  const barData = data.map((d, i) => ({
-    name: d.model.length > 12 ? d.model.slice(0, 10) + '…' : d.model,
-    fullName: d.model,
-    avgTime: d.avgUseTime,
-    color: MODEL_COLORS[i % MODEL_COLORS.length],
-  }))
+  const pieData = [
+    ...mainItems.map(d => ({
+      name: d.model,
+      value: d.quota,
+    })),
+    ...(otherItems.length > 0 ? [{ name: '其他', value: otherQuota }] : []),
+  ]
+
+  const barData = [...data]
+    .sort((a, b) => b.avgUseTime - a.avgUseTime)
+    .map((d, i) => ({
+      name: d.model.length > 12 ? d.model.slice(0, 10) + '…' : d.model,
+      fullName: d.model,
+      avgTime: d.avgUseTime,
+      color: MODEL_COLORS[i % MODEL_COLORS.length],
+    }))
 
   return (
     <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
@@ -77,8 +87,8 @@ export default function ModelStats({ data, loading }: Props) {
                 style={{ fontSize: 11 }}
                 isAnimationActive={false}
               >
-                {pieData.map((_, index) => (
-                  <Cell key={index} fill={MODEL_COLORS[index % MODEL_COLORS.length]} />
+                {pieData.map((entry, index) => (
+                  <Cell key={index} fill={entry.name === '其他' ? '#9ca3af' : MODEL_COLORS[index % MODEL_COLORS.length]} />
                 ))}
               </Pie>
               <Tooltip
@@ -89,11 +99,11 @@ export default function ModelStats({ data, loading }: Props) {
           </ResponsiveContainer>
         </div>
         <div>
-          <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={barData} layout="vertical" margin={{ left: 100, right: 20 }}>
+          <ResponsiveContainer width="100%" height={Math.max(280, barData.length * 40)}>
+            <BarChart data={barData} layout="vertical" margin={{ left: 100, right: 40 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
               <XAxis type="number" tick={{ fontSize: 11 }} stroke="#9ca3af" />
-              <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} stroke="#9ca3af" width={100} />
+              <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} stroke="#9ca3af" width={100} interval={0} />
               <Tooltip
                 formatter={(value: number) => [value.toFixed(2) + 's', '平均耗时']}
                 labelFormatter={(label: string) => {
@@ -102,7 +112,7 @@ export default function ModelStats({ data, loading }: Props) {
                 }}
                 contentStyle={{ borderRadius: '8px', border: '1px solid #e5e7eb', fontSize: '12px' }}
               />
-              <Bar dataKey="avgTime" barSize={20} radius={[0, 4, 4, 0]} isAnimationActive={false}>
+              <Bar dataKey="avgTime" barSize={20} radius={[0, 4, 4, 0]} isAnimationActive={false} label={{ position: 'right', formatter: (v: number) => v.toFixed(1) + 's', fontSize: 11, fill: '#6b7280' }}>
                 {barData.map((entry, index) => (
                   <Cell key={index} fill={entry.color} />
                 ))}
@@ -137,6 +147,21 @@ export default function ModelStats({ data, loading }: Props) {
                 <td className="text-right py-2 px-3 text-gray-700">{m.avgUseTime.toFixed(1)}s</td>
               </tr>
             ))}
+            <tr className="bg-gray-50 font-semibold">
+              <td className="py-2 px-3 text-gray-900">总计</td>
+              <td className="text-right py-2 px-3 text-gray-900">{data.reduce((s, m) => s + m.count, 0).toLocaleString()}</td>
+              <td className="text-right py-2 px-3 text-gray-900">{formatNumber(data.reduce((s, m) => s + m.promptTokens, 0))}</td>
+              <td className="text-right py-2 px-3 text-gray-900">{formatNumber(data.reduce((s, m) => s + m.completionTokens, 0))}</td>
+              <td className="text-right py-2 px-3 text-gray-900">{formatDollar(data.reduce((s, m) => s + m.quota, 0))}</td>
+              <td className="text-right py-2 px-3 text-gray-900">
+                {(() => {
+                  const totalCount = data.reduce((s, m) => s + m.count, 0)
+                  if (totalCount === 0) return '0.0s'
+                  const weightedAvg = data.reduce((s, m) => s + m.avgUseTime * m.count, 0) / totalCount
+                  return weightedAvg.toFixed(1) + 's'
+                })()}
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>

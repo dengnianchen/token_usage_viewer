@@ -57,8 +57,11 @@ export default function SyncLogModal({ onSyncComplete }: Props) {
         setSyncResult({ success: true, message: `同步成功，数据库总计 ${res.total.toLocaleString()} 条记录` })
         // 刷新同步日志
         const logsRes = await fetchSyncLogs()
-        if (logsRes.success && onSyncComplete) {
-          onSyncComplete()
+        if (logsRes.success) {
+          setLogs(logsRes.data)
+          if (onSyncComplete) {
+            onSyncComplete()
+          }
         }
       } else {
         setSyncResult({ success: false, message: '同步失败' })
