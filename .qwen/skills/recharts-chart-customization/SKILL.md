@@ -280,6 +280,40 @@ const models = [...modelQuota.entries()]
 3. 数据聚合时按 quota 降序排列模型
 4. 使用 `index % MODEL_COLORS.length` 映射颜色
 
+**步骤 5：当图表排序不同时，使用 Map 绑定颜色到模型名**
+
+当不同图表按不同维度排序（如饼图按 quota、柱状图按延迟），数组索引会不一致，导致同一模型颜色不同。此时用 Map 绑定：
+
+```typescript
+// 基于 data 的固定顺序（如 quota 降序）建立 model → color 映射
+const modelColorMap = new Map<string, string>()
+data.forEach((d, i) => {
+  modelColorMap.set(d.model, MODEL_COLORS[i % MODEL_COLORS.length])
+})
+
+// 饼图 - 按 quota 降序，直接用 map 查
+{pieData.map((entry) => (
+  <Cell key={entry.name} fill={
+    entry.name === '其他' ? '#9ca3af' : modelColorMap.get(entry.name) || MODEL_COLORS[0]
+  } />
+))}
+
+// 柱状图 - 按延迟降序，颜色仍从 map 取
+const barData = [...data]
+  .sort((a, b) => b.avgUseTime - a.avgUseTime)
+  .map((d) => ({
+    ...d,
+    color: modelColorMap.get(d.model) || MODEL_COLORS[0],
+  }))
+
+// 表格 - 同样从 map 取
+<span style={{ backgroundColor: modelColorMap.get(m.model) }} />
+```
+
+**Why:** 排序不同会导致数组索引错位。Map 将颜色与模型名绑定，无论数据如何排序，颜色始终一致。
+
+**How to apply:** 当同一组件内多个图表/表格对数据有不同排序时，不要用数组索引取颜色，改用 `Map<string, string>` 绑定。
+
 ## 完整示例
 
 ### 趋势图（只显示总花费）
@@ -339,6 +373,62 @@ const pieData = data.map(d => ({
   <Tooltip formatter={(value) => [formatDollar(value), '总花费']} />
 </PieChart>
 ```
+
+### 8. 饼图合并小占比项为"其他"
+
+当模型数量多时，占比很小的扇区难以辨认。将低于阈值的项合并为"其他"：
+
+```typescript
+const totalQuota = data.reduce((s, d) => s + d.quota, 0)
+const threshold = totalQuota * 0.02  // 2% 阈值
+const mainItems = data.filter(d => d.quota >= threshold)
+const otherItems = data.filter(d => d.quota < threshold)
+const otherQuota = otherItems.reduce((s, d) => s + d.quota, 0)
+
+const pieData = [
+  ...mainItems.map(d => ({ name: d.model, value: d.quota })),
+  ...(otherItems.length > 0 ? [{ name: '其他', value: otherQuota }] : []),
+]
+
+// "其他"用灰色区分
+{pieData.map((entry) => (
+  <Cell key={entry.name} fill={
+    entry.name === '其他' ? '#9ca3af' : modelColorMap.get(entry.name) || MODEL_COLORS[0]
+  } />
+))}
+```
+
+**Why:** 减少视觉噪音，让主要模型更突出。"其他"用灰色（`#9ca3af`）与正常颜色区分。
+
+**How to apply:** 当饼图扇区超过 8-10 个时，考虑合并小占比项。阈值通常设为 2%-5%。
+
+### 9. 水平柱状图显示所有标签 + 动态高度
+
+当模型数量多时，Y 轴标签会被压缩隐藏。需要强制显示所有标签并动态调整图表高度：
+
+```typescript
+<ResponsiveContainer width="100%" height={Math.max(280, barData.length * 40)}>
+  <BarChart data={barData} layout="vertical" margin={{ left: 100, right: 40 }}>
+    <YAxis
+      type="category"
+      dataKey="name"
+      tick={{ fontSize: 11 }}
+      width={100}
+      interval={0}   // 关键：强制显示所有标签
+    />
+    <Bar dataKey="avgTime" barSize={20} radius={[0, 4, 4, 0]}
+      label={{ position: 'right', formatter: (v: number) => v.toFixed(1) + 's', fontSize: 11, fill: '#6b7280' }}
+    />
+  </BarChart>
+</ResponsiveContainer>
+```
+
+**Why:**
+- `interval={0}` 强制 Y 轴显示每个标签（默认会跳过）
+- `height={Math.max(280, barData.length * 40)}` 确保每个柱子有足够空间（至少 40px/行）
+- `label={{ position: 'right' }}` 在柱子右侧显示数值
+
+**How to apply:** 水平柱状图数据项超过 7 个时，使用动态高度 + `interval={0}`。
 
 ## 常见问题
 
